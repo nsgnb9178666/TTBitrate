@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.yiyou.gaa</item>
+        <item>com.yiyou.ga</item>
+        <item>com.yiyou.tt</item>
+    </string-array>
+</resources>
