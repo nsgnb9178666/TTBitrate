@@ -1,5 +1,7 @@
 package com.rem.ttbitrate;
 
+import android.media.AudioRecord;
+
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -17,20 +19,6 @@ public class TTBitrateHook implements IXposedHookLoadPackage {
     };
     private static final int TARGET_KBPS = 192;
 
-    private static final String[] CANDIDATE_CLASSES = {
-            "com.zego.zegoliveroom.entity.ZegoAudioConfig",
-            "im.zego.zegoexpress.entity.ZegoAudioConfig",
-            "com.zego.zegoexpress.entity.ZegoAudioConfig",
-            "com.zego.zegoliveroom.ZegoAudioConfig",
-            "com.zego.zegoliveroom.ZegoLiveRoom",
-            "im.zego.zegoexpress.ZegoExpressEngine",
-            "com.zego.zegoexpress.ZegoExpressEngine",
-            "com.zego.zegoliveroom.callback.IZegoRoomCallback",
-            "com.zego.zegoliveroom.callback.IZegoAudioDataCallback",
-            "im.zego.zegoexpress.callback.IZegoEventHandler",
-            "com.zego.zegoexpress.callback.IZegoEventHandler"
-    };
-
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         boolean hit = false;
@@ -43,64 +31,58 @@ public class TTBitrateHook implements IXposedHookLoadPackage {
         XposedBridge.log(TAG + ": loaded into " + lpparam.packageName + " (" + proc + ")");
         if (proc.contains("pushservice")) return;
 
-        for (String cn : CANDIDATE_CLASSES) {
+        hookZegoClasses(lpparam.classLoader);
+        hookAudioRecord(lpparam.classLoader);
+    }
+
+    private void hookZegoClasses(ClassLoader cl) {
+        String[] classes = {
+                "com.zego.zegoliveroom.entity.ZegoAudioConfig",
+                "im.zego.zegoexpress.entity.ZegoAudioConfig",
+                "com.zego.zegoexpress.entity.ZegoAudioConfig",
+                "com.zego.zegoliveroom.ZegoAudioConfig",
+                "com.zego.zegoliveroom.ZegoLiveRoom",
+                "im.zego.zegoexpress.ZegoExpressEngine",
+                "com.zego.zegoexpress.ZegoExpressEngine",
+                "com.zego.zegoliveroom.ZegoAudioOption",
+                "im.zego.zegoexpress.ZegoAudioOption",
+                "com.zego.zegoliveroom.entity.ZegoAudioConfig$Builder",
+                "im.zego.zegoexpress.entity.ZegoAudioConfig$Builder"
+        };
+        for (String cn : classes) {
             try {
-                Class<?> c = XposedHelpers.findClass(cn, lpparam.classLoader);
+                Class<?> c = cl.loadClass(cn);
                 XposedBridge.log(TAG + ": found " + cn);
-                hookClass(c);
-            } catch (Throwable ignored) {}
-        }
-
-        scanByClassLoader(lpparam.classLoader);
-    }
-
-    private void scanByClassLoader(ClassLoader cl) {
-        try {
-            Method m = ClassLoader.class.getDeclaredMethod("getLoadedClasses");
-            m.setAccessible(true);
-            Class<?>[] arr = (Class<?>[]) m.invoke(null);
-            for (Class<?> c : arr) {
-                if (c.getClassLoader() != cl) continue;
-                String low = c.getName().toLowerCase();
-                if (low.contains("zego") || low.contains("audioconfig")
-                        || low.contains("audioquality") || low.contains("audiocodec")) {
-                    XposedBridge.log(TAG + ": class " + c.getName());
-                }
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": scan failed " + t);
-        }
-    }
-
-    private void hookClass(final Class<?> c) {
-        for (Method m : c.getDeclaredMethods()) {
-            String mn = m.getName().toLowerCase();
-            if (!(mn.contains("audioconfig") || mn.contains("setconfig")
-                    || mn.contains("updateconfig") || mn.contains("audioquality")
-                    || mn.contains("setbitrate") || mn.contains("bitrate"))) {
-                continue;
-            }
-            XposedBridge.hookMethod(m, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    for (int i = 0; i < param.args.length; i++) {
-                        Object a = param.args[i];
-                        if (a == null) continue;
-                        if (a instanceof Integer) {
-                            int v = (Integer) a;
-                            if (v >= 10 && v <= 512) {
-                                param.args[i] = TARGET_KBPS;
-                                XposedBridge.log(TAG + ": " + c.getSimpleName()
-                                        + "." + param.method.getName()
-                                        + " arg[" + i + "] " + v + " -> " + TARGET_KBPS);
+                for (Method m : c.getDeclaredMethods()) {
+                    String mn = m.getName().toLowerCase();
+                    if (!(mn.contains("audioconfig") || mn.contains("setconfig")
+                            || mn.contains("updateconfig") || mn.contains("bitrate")
+                            || mn.contains("audioquality"))) continue;
+                    final Method fm = m;
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                for (int i = 0; i < param.args.length; i++) {
+                                    Object a = param.args[i];
+                                    if (a == null) continue;
+                                    if (a instanceof Integer) {
+                                        int v = (Integer) a;
+                                        if (v >= 10 && v <= 512) {
+                                            param.args[i] = TARGET_KBPS;
+                                            XposedBridge.log(TAG + ": " + fm.getName()
+                                                    + " arg[" + i + "] " + v + " -> " + TARGET_KBPS);
+                                        }
+                                    } else {
+                                        forceBitrate(a, fm.getName());
+                                    }
+                                }
                             }
-                        } else {
-                            forceBitrate(a, c.getSimpleName() + "." + param.method.getName());
-                        }
-                    }
+                        });
+                        XposedBridge.log(TAG + ": hooked " + cn + "." + m.getName());
+                    } catch (Throwable ignored) {}
                 }
-            });
-            XposedBridge.log(TAG + ": hooked " + c.getName() + "." + m.getName());
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -116,9 +98,24 @@ public class TTBitrateHook implements IXposedHookLoadPackage {
                 XposedBridge.log(TAG + ": " + tag + " "
                         + obj.getClass().getSimpleName() + "." + f.getName()
                         + " " + old + " -> " + TARGET_KBPS);
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": force failed " + t);
-            }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void hookAudioRecord(ClassLoader cl) {
+        try {
+            Class<?> ar = XposedHelpers.findClass("android.media.AudioRecord", cl);
+            XposedBridge.hookAllConstructors(ar, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    StringBuilder sb = new StringBuilder(TAG + ": AudioRecord ctor");
+                    for (Object a : param.args) sb.append(" ").append(a);
+                    XposedBridge.log(sb.toString());
+                }
+            });
+            XposedBridge.log(TAG + ": hooked AudioRecord ctor");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": AudioRecord hook failed " + t);
         }
     }
 }
